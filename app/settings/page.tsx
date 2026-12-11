@@ -10,6 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { useSettings } from "@/lib/use-settings";
 import { getQueue, flushQueue } from "@/lib/offline-queue";
+import { writeCache, clearCache, LAST_SYNCED_KEY } from "@/lib/offline-cache";
+import { friendlyDbError } from "@/lib/validation";
+import { MIN_THRESHOLD, MAX_THRESHOLD } from "@/lib/use-settings";
 import type { InventoryItem } from "@/types/inventory";
 
 export default function SettingsPage() {
@@ -22,7 +25,11 @@ export default function SettingsPage() {
   useEffect(() => {
     setPendingCount(getQueue().length);
     setIsOnline(navigator.onLine);
-    setLastSynced(localStorage.getItem("scanly-last-synced"));
+    try {
+      setLastSynced(localStorage.getItem(LAST_SYNCED_KEY));
+    } catch {
+      setLastSynced(null);
+    }
 
     const updateQueue = () => setPendingCount(getQueue().length);
     const handleOnline = () => setIsOnline(true);
@@ -43,6 +50,11 @@ export default function SettingsPage() {
       toast.error("Supabase is not configured.");
       return;
     }
+    if (!navigator.onLine) {
+      toast.error("You're offline. Connect to the internet to refresh the offline copy.");
+      return;
+    }
+    if (syncing) return;
     setSyncing(true);
     const { data, error } = await supabase
       .from("inventory")
@@ -51,27 +63,35 @@ export default function SettingsPage() {
 
     if (error || !data) {
       setSyncing(false);
-      toast.error("Sync failed: " + (error?.message ?? "Unknown error"));
+      toast.error("Sync failed: " + friendlyDbError(error));
       return;
     }
 
     const now = new Date().toLocaleTimeString();
-    localStorage.setItem("scanly-offline-inventory", JSON.stringify(data as InventoryItem[]));
-    localStorage.setItem("scanly-last-synced", now);
-    setLastSynced(now);
+    const saved = writeCache(data as InventoryItem[]);
     setSyncing(false);
+    if (!saved) {
+      toast.error("Couldn't save the offline copy (browser storage is full or blocked).");
+      return;
+    }
+    try {
+      localStorage.setItem(LAST_SYNCED_KEY, now);
+    } catch {}
+    setLastSynced(now);
     toast.success(`${data.length} items cached for offline use`);
   };
 
   const handlePendingSync = async () => {
     if (syncing || !isOnline) return;
     setSyncing(true);
-    const { synced, failed } = await flushQueue();
+    const { synced, failed, discarded } = await flushQueue();
     setSyncing(false);
 
     if (synced > 0) toast.success(`${synced} pending change${synced > 1 ? "s" : ""} synced`);
-    if (failed > 0) toast.error(`${failed} changes failed — will retry when online`);
-    if (synced === 0 && failed === 0) toast.info("No pending changes to sync");
+    if (failed > 0) toast.error(`${failed} change${failed > 1 ? "s" : ""} failed — will retry when online`);
+    if (discarded > 0)
+      toast.warning(`${discarded} change${discarded > 1 ? "s were" : " was"} rejected by the server and dropped.`);
+    if (synced === 0 && failed === 0 && discarded === 0) toast.info("No pending changes to sync");
   };
 
   const handleOfflineToggle = async (checked: boolean) => {
@@ -79,8 +99,7 @@ export default function SettingsPage() {
     if (checked) {
       await syncOfflineCache();
     } else {
-      localStorage.removeItem("scanly-offline-inventory");
-      localStorage.removeItem("scanly-last-synced");
+      clearCache();
       setLastSynced(null);
       toast.info("Offline cache cleared");
     }
@@ -214,11 +233,12 @@ export default function SettingsPage() {
 
           <input
             type="range"
-            min={1}
-            max={20}
+            min={MIN_THRESHOLD}
+            max={MAX_THRESHOLD}
             value={settings.lowStockThreshold}
+            aria-label="Low stock threshold"
             onChange={(e) =>
-              updateSettings({ lowStockThreshold: parseInt(e.target.value) })
+              updateSettings({ lowStockThreshold: parseInt(e.target.value, 10) })
             }
             className="w-full accent-primary"
           />

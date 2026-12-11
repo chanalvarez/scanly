@@ -3,6 +3,7 @@
 import { Badge } from "@/components/ui/badge";
 import { StockBar } from "@/components/dashboard/StockBar";
 import { useSettings } from "@/lib/use-settings";
+import { formatPeso } from "@/lib/utils";
 import type { InventoryItem } from "@/types/inventory";
 
 interface InventoryRowProps {
@@ -29,7 +30,7 @@ export function InventoryRow({ item, onClick }: InventoryRowProps) {
           )}
         </div>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          SKU: {item.sku} &middot; ₱{item.price.toFixed(2)}
+          SKU: {item.sku} &middot; {formatPeso(item.price)}
         </p>
       </div>
       <div className="shrink-0">

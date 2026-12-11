@@ -7,6 +7,9 @@ export interface AppSettings {
   lowStockThreshold: number;
 }
 
+export const MIN_THRESHOLD = 1;
+export const MAX_THRESHOLD = 20;
+
 export const DEFAULT_SETTINGS: AppSettings = {
   offlineMode: false,
   lowStockThreshold: 5,
@@ -14,12 +17,23 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 const STORAGE_KEY = "scanly-settings";
 
+/** Never trust localStorage: coerce anything odd back to a valid settings object. */
+function sanitize(raw: unknown): AppSettings {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const t = r.lowStockThreshold;
+  const threshold =
+    typeof t === "number" && Number.isFinite(t)
+      ? Math.min(MAX_THRESHOLD, Math.max(MIN_THRESHOLD, Math.round(t)))
+      : DEFAULT_SETTINGS.lowStockThreshold;
+  return { offlineMode: r.offlineMode === true, lowStockThreshold: threshold };
+}
+
 function loadSettings(): AppSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    return sanitize(JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -42,14 +56,12 @@ export function useSettings() {
     return () => window.removeEventListener("scanly-settings-change", handleChange);
   }, []);
 
-  const updateSettings = useCallback(
-    (patch: Partial<AppSettings>) => {
-      const next = { ...settings, ...patch };
-      setSettings(next);
-      saveSettings(next);
-    },
-    [settings]
-  );
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    // Always merge onto what is stored, so two components updating at once can't overwrite each other.
+    const next = sanitize({ ...loadSettings(), ...patch });
+    setSettings(next);
+    saveSettings(next);
+  }, []);
 
   return { settings, updateSettings };
 }

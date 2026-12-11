@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { Plus, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
+import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { upsertCached } from "@/lib/offline-cache";
+import { useSettings } from "@/lib/use-settings";
+import { LIMITS, validateItemForm, friendlyDbError } from "@/lib/validation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,6 +22,8 @@ import type { InventoryItem } from "@/types/inventory";
 
 interface AddItemModalProps {
   onItemAdded: (item: InventoryItem) => void;
+  /** Current list, used to catch duplicate SKUs/barcodes before hitting the database. */
+  existingItems?: InventoryItem[];
 }
 
 const EMPTY_FORM = {
@@ -29,7 +34,8 @@ const EMPTY_FORM = {
   price: "",
 };
 
-export function AddItemModal({ onItemAdded }: AddItemModalProps) {
+export function AddItemModal({ onItemAdded, existingItems = [] }: AddItemModalProps) {
+  const { settings } = useSettings();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
@@ -40,39 +46,49 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name || !form.sku || !form.qr_code) {
-      toast.error("Name, SKU, and QR string are required.");
+    if (loading) return; // ignore double taps
+
+    const result = validateItemForm(form, existingItems);
+    if (!result.ok) {
+      toast.error(result.error);
+      document.getElementById(result.field)?.focus();
+      return;
+    }
+
+    if (!isSupabaseConfigured) {
+      toast.error("Supabase isn't configured. Add your keys to .env.local first.");
+      return;
+    }
+    if (settings.offlineMode || !navigator.onLine) {
+      toast.error("You're offline", {
+        description: "Adding new products needs an internet connection. You can still edit stock offline.",
+      });
       return;
     }
 
     setLoading(true);
     const { data, error } = await supabase
       .from("inventory")
-      .insert({
-        name: form.name.trim(),
-        sku: form.sku.trim().toUpperCase(),
-        qr_code: form.qr_code.trim(),
-        stock_count: parseInt(form.stock_count || "0", 10),
-        price: parseFloat(form.price || "0"),
-      })
+      .insert(result.values)
       .select()
       .single();
-
     setLoading(false);
 
-    if (error) {
-      toast.error(error.message || "Failed to add item.");
+    if (error || !data) {
+      toast.error(friendlyDbError(error));
       return;
     }
 
-    toast.success(`"${data.name}" added to inventory!`);
-    onItemAdded(data as InventoryItem);
+    const created = data as InventoryItem;
+    upsertCached(created);
+    toast.success(`"${created.name}" added to inventory!`);
+    onItemAdded(created);
     setForm(EMPTY_FORM);
     setOpen(false);
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => !loading && setOpen(next)}>
       <DialogTrigger asChild>
         <Button size="icon" className="h-11 w-11 shrink-0 rounded-xl">
           <Plus className="h-5 w-5" />
@@ -92,6 +108,8 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
               id="name"
               name="name"
               placeholder="e.g. Wireless Mouse"
+              maxLength={LIMITS.name}
+              autoComplete="off"
               value={form.name}
               onChange={handleChange}
               required
@@ -104,6 +122,9 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
               id="sku"
               name="sku"
               placeholder="e.g. WM-001"
+              maxLength={LIMITS.sku}
+              autoCapitalize="characters"
+              autoComplete="off"
               value={form.sku}
               onChange={handleChange}
               required
@@ -116,6 +137,8 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
               id="qr_code"
               name="qr_code"
               placeholder="e.g. 4901234567890"
+              maxLength={LIMITS.barcode}
+              autoComplete="off"
               value={form.qr_code}
               onChange={handleChange}
               required
@@ -130,6 +153,9 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
                 name="stock_count"
                 type="number"
                 min="0"
+                max={LIMITS.maxStock}
+                step="1"
+                inputMode="numeric"
                 placeholder="0"
                 value={form.stock_count}
                 onChange={handleChange}
@@ -142,7 +168,9 @@ export function AddItemModal({ onItemAdded }: AddItemModalProps) {
                 name="price"
                 type="number"
                 min="0"
+                max={LIMITS.maxPrice}
                 step="0.01"
+                inputMode="decimal"
                 placeholder="0.00"
                 value={form.price}
                 onChange={handleChange}

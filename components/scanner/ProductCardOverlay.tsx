@@ -4,8 +4,11 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Minus, Plus, X, Loader2, Package, WifiOff } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
+import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { addToQueue } from "@/lib/offline-queue";
+import { upsertCached } from "@/lib/offline-cache";
+import { clampStock, friendlyDbError, isNetworkError, LIMITS } from "@/lib/validation";
+import { formatPeso } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,53 +30,70 @@ export function ProductCardOverlay({
   const { settings } = useSettings();
   const threshold = settings.lowStockThreshold;
 
+  const queueOffline = (current: InventoryItem, newCount: number) => {
+    const saved = addToQueue({
+      itemId: current.id,
+      itemName: current.name,
+      payload: { stock_count: newCount },
+      timestamp: new Date().toISOString(),
+    });
+    if (!saved) {
+      toast.error("Couldn't save this change offline (browser storage is full or blocked).");
+      return false;
+    }
+    upsertCached({ ...current, stock_count: newCount });
+    toast.info("Saved offline", {
+      description: "Will sync automatically when back online",
+      icon: <WifiOff className="h-4 w-4" />,
+    });
+    return true;
+  };
+
   const updateStock = async (delta: number) => {
-    if (!item) return;
-    const newCount = Math.max(0, item.stock_count + delta);
-    if (newCount === item.stock_count) return;
+    if (!item || updating) return;
+    const previous = item.stock_count;
+    const newCount = clampStock(previous + delta);
+    if (newCount === previous) {
+      if (delta > 0) toast.error(`Stock can't go above ${LIMITS.maxStock.toLocaleString("en-US")}.`);
+      return;
+    }
 
     // Optimistically update local state immediately
     onStockChange(newCount);
-    setUpdating(true);
 
-    // If offline mode is on or no internet, queue the change
-    if (settings.offlineMode || !navigator.onLine) {
-      addToQueue({
-        itemId: item.id,
-        itemName: item.name,
-        payload: { stock_count: newCount },
-        timestamp: new Date().toISOString(),
-      });
-      setUpdating(false);
-      toast.info("Saved offline", {
-        description: "Will sync automatically when back online",
-        icon: <WifiOff className="h-4 w-4" />,
-      });
+    // Offline mode, no internet, or no backend configured: queue the change
+    if (settings.offlineMode || !navigator.onLine || !isSupabaseConfigured) {
+      if (!queueOffline(item, newCount)) onStockChange(previous);
       return;
     }
 
-    const { error } = await supabase
+    setUpdating(true);
+    const { data, error } = await supabase
       .from("inventory")
       .update({ stock_count: newCount, updated_at: new Date().toISOString() })
-      .eq("id", item.id);
-
+      .eq("id", item.id)
+      .select("id");
     setUpdating(false);
 
     if (error) {
-      // Network failed — save to queue anyway
-      addToQueue({
-        itemId: item.id,
-        itemName: item.name,
-        payload: { stock_count: newCount },
-        timestamp: new Date().toISOString(),
-      });
-      toast.info("Saved offline", {
-        description: "Will sync automatically when back online",
-        icon: <WifiOff className="h-4 w-4" />,
-      });
+      if (isNetworkError(error)) {
+        // Connection dropped: keep the change and sync later
+        if (!queueOffline(item, newCount)) onStockChange(previous);
+      } else {
+        // The server refused it — put the old number back and say why
+        onStockChange(previous);
+        toast.error(friendlyDbError(error));
+      }
       return;
     }
 
+    if (!data || data.length === 0) {
+      onStockChange(previous);
+      toast.error("This product no longer exists or can't be edited.");
+      return;
+    }
+
+    upsertCached({ ...item, stock_count: newCount });
     toast.success(
       delta > 0 ? `Stock increased to ${newCount}` : `Stock decreased to ${newCount}`
     );
@@ -101,17 +121,18 @@ export function ProductCardOverlay({
             <Card className="overflow-hidden border-border">
               <CardContent className="p-5">
                 <div className="mb-4 flex items-start justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
                       <Package className="h-5 w-5 text-primary" />
                     </div>
-                    <div>
-                      <h2 className="font-semibold leading-tight">{item.name}</h2>
-                      <p className="text-xs text-muted-foreground">SKU: {item.sku}</p>
+                    <div className="min-w-0">
+                      <h2 className="truncate font-semibold leading-tight">{item.name}</h2>
+                      <p className="truncate text-xs text-muted-foreground">SKU: {item.sku}</p>
                     </div>
                   </div>
                   <button
                     onClick={onClose}
+                    aria-label="Close"
                     className="rounded-full p-1 text-muted-foreground hover:text-foreground"
                   >
                     <X className="h-5 w-5" />
@@ -121,7 +142,7 @@ export function ProductCardOverlay({
                 <div className="mb-5 flex items-center justify-between">
                   <div>
                     <p className="text-xs text-muted-foreground">Unit Price</p>
-                    <p className="text-xl font-bold">₱{item.price.toFixed(2)}</p>
+                    <p className="text-xl font-bold">{formatPeso(item.price)}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     {item.stock_count < threshold && (
@@ -149,6 +170,7 @@ export function ProductCardOverlay({
                     variant="outline"
                     size="xl"
                     className="flex-1 text-lg"
+                    aria-label="Decrease stock"
                     onClick={() => updateStock(-1)}
                     disabled={updating || item.stock_count === 0}
                   >
@@ -168,8 +190,9 @@ export function ProductCardOverlay({
                   <Button
                     size="xl"
                     className="flex-1 text-lg"
+                    aria-label="Increase stock"
                     onClick={() => updateStock(1)}
-                    disabled={updating}
+                    disabled={updating || item.stock_count >= LIMITS.maxStock}
                   >
                     {updating ? (
                       <Loader2 className="h-5 w-5 animate-spin" />

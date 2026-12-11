@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import { BottomNav } from "@/components/layout/BottomNav";
 import { InstallPrompt } from "@/components/layout/InstallPrompt";
+import { SyncManager } from "@/components/layout/SyncManager";
 import { Toaster } from "sonner";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -44,6 +45,7 @@ export default function RootLayout({
           <BottomNav />
         </div>
         <InstallPrompt />
+        <SyncManager />
         <Toaster
           position="top-center"
           toastOptions={{

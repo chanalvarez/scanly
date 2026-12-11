@@ -18,7 +18,7 @@ const QRScanner = dynamic(
 
 export default function ScanPage() {
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col">
+    <div className="flex h-[calc(100vh-4rem)] supports-[height:100dvh]:h-[calc(100dvh-4rem)] flex-col">
       {/* Header */}
       <div className="px-4 pt-6 pb-3">
         <h1 className="text-2xl font-bold tracking-tight">Scanner</h1>

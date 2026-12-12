@@ -4,15 +4,10 @@ import { useState, useEffect, useCallback } from "react";
 
 export interface AppSettings {
   offlineMode: boolean;
-  lowStockThreshold: number;
 }
-
-export const MIN_THRESHOLD = 1;
-export const MAX_THRESHOLD = 20;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   offlineMode: false,
-  lowStockThreshold: 5,
 };
 
 const STORAGE_KEY = "scanly-settings";
@@ -20,12 +15,8 @@ const STORAGE_KEY = "scanly-settings";
 /** Never trust localStorage: coerce anything odd back to a valid settings object. */
 function sanitize(raw: unknown): AppSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const t = r.lowStockThreshold;
-  const threshold =
-    typeof t === "number" && Number.isFinite(t)
-      ? Math.min(MAX_THRESHOLD, Math.max(MIN_THRESHOLD, Math.round(t)))
-      : DEFAULT_SETTINGS.lowStockThreshold;
-  return { offlineMode: r.offlineMode === true, lowStockThreshold: threshold };
+  // (The old global low-stock threshold is gone: low stock is per product via reorder_level.)
+  return { offlineMode: r.offlineMode === true };
 }
 
 function loadSettings(): AppSettings {

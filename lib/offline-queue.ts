@@ -1,93 +1,59 @@
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { isNetworkError } from "@/lib/validation";
+import { friendlyDbError, isNetworkError } from "@/lib/validation";
+import { idbDelete, idbGetAll, idbPut, type PendingMovement } from "@/lib/idb";
 
-export interface PendingChange {
-  itemId: string;
-  itemName: string;
-  payload: {
-    stock_count?: number;
-    name?: string;
-    sku?: string;
-    qr_code?: string;
-    price?: number;
-  };
-  timestamp: string;
-}
+export type { PendingMovement };
 
 export interface FlushResult {
   /** Changes uploaded successfully. */
   synced: number;
   /** Changes kept in the queue to retry later (e.g. no internet). */
   failed: number;
-  /** Changes the server rejected for good (item deleted, duplicate SKU, blocked by RLS…) and were dropped. */
+  /** Changes the server rejected for good (not enough stock, item deactivated, no permission…). */
   discarded: number;
+  /** One readable line per discarded change, e.g. "Cola: Not enough stock: only 2 in stock." */
+  reasons: string[];
 }
 
-const QUEUE_KEY = "scanly-offline-queue";
+const changed = () => typeof window !== "undefined" && window.dispatchEvent(new Event("scanly-queue-change"));
 
-function isPendingChange(value: unknown): value is PendingChange {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.itemId === "string" &&
-    typeof v.itemName === "string" &&
-    typeof v.timestamp === "string" &&
-    typeof v.payload === "object" &&
-    v.payload !== null
-  );
-}
-
-export function getQueue(): PendingChange[] {
+/** Pending stock changes, oldest first. */
+export async function getQueue(): Promise<PendingMovement[]> {
   if (typeof window === "undefined") return [];
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.filter(isPendingChange) : [];
-  } catch {
-    return [];
-  }
+  const all = await idbGetAll("queue");
+  return all.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-function writeQueue(queue: PendingChange[]): boolean {
-  try {
-    if (queue.length === 0) localStorage.removeItem(QUEUE_KEY);
-    else localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-    window.dispatchEvent(new Event("scanly-queue-change"));
-    return true;
-  } catch {
-    // Storage full or blocked (private mode). The caller decides how to tell the user.
-    return false;
+/** Net stock delta of pending changes per product, used to show the right number while offline. */
+export async function pendingDeltas(): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  for (const m of await getQueue()) {
+    const delta = m.movement_type === "stock_out" ? -m.quantity : m.quantity;
+    map.set(m.product_id, (map.get(m.product_id) ?? 0) + delta);
   }
+  return map;
 }
 
-/** Queue a change for later upload. Returns false if the browser refused to store it. */
-export function addToQueue(change: PendingChange): boolean {
+/** Queue a stock change for later upload. Returns false if the browser refused to store it. */
+export async function addToQueue(change: PendingMovement): Promise<boolean> {
   if (typeof window === "undefined") return false;
-  const queue = getQueue();
-  // If the same item already has a queued change, merge the payloads (latest wins)
-  const existing = queue.findIndex((c) => c.itemId === change.itemId);
-  if (existing >= 0) {
-    queue[existing] = {
-      ...queue[existing],
-      itemName: change.itemName,
-      payload: { ...queue[existing].payload, ...change.payload },
-      timestamp: change.timestamp,
-    };
-  } else {
-    queue.push(change);
-  }
-  return writeQueue(queue);
+  const ok = await idbPut("queue", change);
+  if (ok) changed();
+  return ok;
 }
 
-export function clearQueue() {
-  if (typeof window === "undefined") return;
-  writeQueue([]);
+export async function clearQueue() {
+  const all = await getQueue();
+  await Promise.all(all.map((m) => idbDelete("queue", m.client_request_id)));
+  changed();
 }
 
 let flushing: Promise<FlushResult> | null = null;
 
 /**
- * Upload all queued changes. Safe to call from several places at once: concurrent calls share
- * the same run, and changes queued *while* a flush is running are never lost.
+ * Upload all queued changes through record_stock_movement. Safe to call from several places at
+ * once: concurrent calls share one run. Every change carries its client_request_id, so a retry
+ * after a dropped connection can never apply twice.
  */
 export function flushQueue(): Promise<FlushResult> {
   if (!flushing) {
@@ -99,50 +65,41 @@ export function flushQueue(): Promise<FlushResult> {
 }
 
 async function doFlush(): Promise<FlushResult> {
-  const queue = getQueue();
-  if (queue.length === 0) return { synced: 0, failed: 0, discarded: 0 };
+  const queue = await getQueue();
+  const result: FlushResult = { synced: 0, failed: 0, discarded: 0, reasons: [] };
+  if (queue.length === 0) return result;
 
-  // Nothing to try: no backend configured or the device is offline.
   if (!isSupabaseConfigured || (typeof navigator !== "undefined" && !navigator.onLine)) {
-    return { synced: 0, failed: queue.length, discarded: 0 };
+    result.failed = queue.length;
+    return result;
   }
 
-  let synced = 0;
-  let failed = 0;
-  let discarded = 0;
-  // itemId -> timestamp of the entry we finished with (synced or discarded)
-  const done = new Map<string, string>();
+  for (let i = 0; i < queue.length; i++) {
+    const change = queue[i];
+    const { error } = await supabase.rpc("record_stock_movement", {
+      p_product_id: change.product_id,
+      p_type: change.movement_type,
+      p_quantity: change.quantity,
+      p_remarks: change.remarks,
+      p_client_request_id: change.client_request_id,
+    });
 
-  for (const change of queue) {
-    const { data, error } = await supabase
-      .from("inventory")
-      .update({ ...change.payload, updated_at: new Date().toISOString() })
-      .eq("id", change.itemId)
-      .select("id");
-
-    if (error) {
-      if (isNetworkError(error)) {
-        failed++; // keep for the next attempt
-      } else {
-        discarded++; // the server said no — retrying would fail forever
-        done.set(change.itemId, change.timestamp);
-      }
-    } else if (!data || data.length === 0) {
-      discarded++; // row no longer exists (or RLS hid it)
-      done.set(change.itemId, change.timestamp);
+    if (!error) {
+      result.synced++;
+      await idbDelete("queue", change.client_request_id);
+    } else if (isNetworkError(error)) {
+      // Connection dropped mid-way: keep this and everything after it, in order.
+      result.failed += queue.length - i;
+      break;
     } else {
-      synced++;
-      done.set(change.itemId, change.timestamp);
+      // The server said no: retrying would fail forever. Drop it and say why.
+      result.discarded++;
+      result.reasons.push(`${change.product_name}: ${friendlyDbError(error)}`);
+      await idbDelete("queue", change.client_request_id);
     }
   }
 
-  // Re-read the queue: keep everything we did not finish, plus anything edited during the flush.
-  const remaining = getQueue().filter((c) => done.get(c.itemId) !== c.timestamp);
-  writeQueue(remaining);
-
-  if (synced > 0) {
-    window.dispatchEvent(new Event("scanly-sync-complete"));
-  }
-
-  return { synced, failed, discarded };
+  changed();
+  if (result.synced > 0 || result.discarded > 0) window.dispatchEvent(new Event("scanly-sync-complete"));
+  return result;
 }

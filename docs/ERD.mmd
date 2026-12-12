@@ -1,0 +1,64 @@
+erDiagram
+  AUTH_USERS ||--o| USERS : "profile (user_id = auth.users.id, cascade)"
+  STORES ||--o{ USERS : "has members (cascade)"
+  STORES ||--o{ CATEGORIES : "has (cascade)"
+  STORES ||--o{ PRODUCTS : "has (cascade)"
+  STORES ||--o{ STOCK_MOVEMENTS : "has (cascade)"
+  CATEGORIES |o--o{ PRODUCTS : "groups (set null)"
+  PRODUCTS ||--o{ STOCK_MOVEMENTS : "history (restrict)"
+  USERS |o--o{ STOCK_MOVEMENTS : "made by (set null)"
+
+  AUTH_USERS {
+    uuid id PK
+    text email
+    text encrypted_password "bcrypt, managed by Supabase Auth"
+  }
+  STORES {
+    uuid store_id PK
+    text store_name "1-100"
+    text store_code UK "SCN-XXXX"
+    text address "max 255, null"
+    text contact_number "max 20, null"
+    timestamptz created_at
+  }
+  USERS {
+    uuid user_id PK, FK
+    uuid store_id FK
+    text full_name "1-100"
+    text email
+    user_role role "admin | staff"
+    boolean is_active
+    timestamptz created_at
+  }
+  CATEGORIES {
+    uuid category_id PK
+    uuid store_id FK
+    text category_name "1-80, unique per store"
+  }
+  PRODUCTS {
+    uuid product_id PK
+    uuid store_id FK
+    uuid category_id FK "null"
+    text barcode "1-64, unique per store"
+    text sku "null, uppercase, unique per store"
+    text product_name "1-100"
+    numeric unit_price "0..10,000,000"
+    numeric cost_price "null, admin-only"
+    int quantity_on_hand "0..1,000,000, RPC-only"
+    int reorder_level "0..1,000,000"
+    boolean is_active
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  STOCK_MOVEMENTS {
+    bigint movement_id PK
+    uuid store_id FK
+    uuid product_id FK
+    uuid user_id FK "null"
+    movement_type movement_type "stock_in | stock_out | adjustment"
+    int quantity_change "not 0"
+    int quantity_after ">= 0"
+    text remarks "max 255, required for adjustment"
+    uuid client_request_id "null, unique per store"
+    timestamptz created_at
+  }

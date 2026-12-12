@@ -1,9 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-import { BottomNav } from "@/components/layout/BottomNav";
+import { AppShell } from "@/components/layout/AppShell";
 import { InstallPrompt } from "@/components/layout/InstallPrompt";
-import { SyncManager } from "@/components/layout/SyncManager";
+import { ServiceWorkerRegister } from "@/components/layout/ServiceWorkerRegister";
+import { AuthProvider } from "@/lib/auth";
 import { Toaster } from "sonner";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -40,12 +41,11 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body className={inter.className}>
-        <div className="mx-auto min-h-screen max-w-md">
-          <main className="pb-16">{children}</main>
-          <BottomNav />
-        </div>
+        <AuthProvider>
+          <AppShell>{children}</AppShell>
+        </AuthProvider>
         <InstallPrompt />
-        <SyncManager />
+        <ServiceWorkerRegister />
         <Toaster
           position="top-center"
           toastOptions={{

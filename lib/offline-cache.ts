@@ -1,72 +1,59 @@
-import { getQueue } from "@/lib/offline-queue";
-import type { InventoryItem } from "@/types/inventory";
+import { pendingDeltas } from "@/lib/offline-queue";
+import { idbGet, idbGetAll, idbGetMeta, idbPut, idbReplaceAll, idbSetMeta } from "@/lib/idb";
+import type { Category, Product } from "@/types/inventory";
 
-export const CACHE_KEY = "scanly-offline-inventory";
-export const LAST_SYNCED_KEY = "scanly-last-synced";
+const LAST_SYNCED = "last-synced";
 
-function isItem(value: unknown): value is InventoryItem {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.id === "string" &&
-    typeof v.name === "string" &&
-    typeof v.sku === "string" &&
-    typeof v.qr_code === "string" &&
-    typeof v.stock_count === "number" &&
-    typeof v.price === "number"
-  );
-}
-
-/** Last known copy of the inventory, kept in localStorage so the scanner and list work offline. */
-export function readCache(): InventoryItem[] {
+/** Last known copy of the store's products (IndexedDB), so scanning and item pages work offline. */
+export async function readCache(): Promise<Product[]> {
   if (typeof window === "undefined") return [];
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed.filter(isItem) : [];
-  } catch {
-    return [];
-  }
+  return idbGetAll("products");
 }
 
-export function writeCache(items: InventoryItem[]): boolean {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(items));
-    return true;
-  } catch {
-    return false;
-  }
+export async function writeCache(products: Product[], categories?: Category[]): Promise<boolean> {
+  const ok = await idbReplaceAll("products", products);
+  if (categories) await idbReplaceAll("categories", categories);
+  if (ok) await idbSetMeta(LAST_SYNCED, new Date().toISOString());
+  return ok;
 }
 
-export function clearCache() {
-  try {
-    localStorage.removeItem(CACHE_KEY);
-    localStorage.removeItem(LAST_SYNCED_KEY);
-  } catch {
-    /* ignore */
-  }
+export const readCachedCategories = (): Promise<Category[]> =>
+  typeof window === "undefined" ? Promise.resolve([]) : idbGetAll("categories");
+
+export async function lastSynced(): Promise<string | null> {
+  return (await idbGetMeta<string | null>(LAST_SYNCED)) ?? null;
 }
 
-/** Insert or replace one item in the cache (used after a local edit or scan). */
-export function upsertCached(item: InventoryItem) {
-  const cache = readCache();
-  const idx = cache.findIndex((i) => i.id === item.id);
-  if (idx >= 0) cache[idx] = item;
-  else cache.push(item);
-  writeCache(cache);
+export async function upsertCached(product: Product): Promise<void> {
+  await idbPut("products", product);
 }
 
-/** Overlay not-yet-synced offline edits on top of server data so the UI never shows stale numbers. */
-export function applyQueue<T extends InventoryItem>(items: T[]): T[] {
-  const queue = getQueue();
-  if (queue.length === 0) return items;
-  const byId = new Map(queue.map((c) => [c.itemId, c.payload]));
-  return items.map((item) => {
-    const payload = byId.get(item.id);
-    return payload ? { ...item, ...payload } : item;
+export async function getCachedProduct(id: string): Promise<Product | null> {
+  const [hit] = await applyQueue(((p) => (p ? [p] : []))(await idbGet("products", id)));
+  return hit ?? null;
+}
+
+export async function findCachedByBarcode(code: string): Promise<Product | null> {
+  const hit = (await idbGetAll("products")).find((p) => p.barcode === code);
+  return hit ? (await applyQueue([hit]))[0] : null;
+}
+
+/**
+ * Overlay not-yet-synced offline stock changes on top of server data so the UI never shows a stale
+ * number. Deltas (not absolute values) are queued, so two offline devices can't overwrite each other.
+ */
+export async function applyQueue<T extends Product>(products: T[]): Promise<T[]> {
+  const deltas = await pendingDeltas();
+  if (deltas.size === 0) return products;
+  return products.map((p) => {
+    const d = deltas.get(p.product_id);
+    return d ? { ...p, quantity_on_hand: Math.max(0, p.quantity_on_hand + d) } : p;
   });
 }
 
-export function findCachedByBarcode(code: string): InventoryItem | null {
-  const hit = readCache().find((i) => i.qr_code === code);
-  return hit ? applyQueue([hit])[0] : null;
+/** Drop the cached products/categories (keeps the signed-in profile and pending changes). */
+export async function clearCache(): Promise<void> {
+  await idbReplaceAll("products", []);
+  await idbReplaceAll("categories", []);
+  await idbSetMeta(LAST_SYNCED, null);
 }

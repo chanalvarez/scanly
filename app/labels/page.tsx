@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2, Printer } from "lucide-react";
+import { Loader2, Printer } from "lucide-react";
 import { RequireAdmin } from "@/components/layout/RequireAdmin";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PrintPortal, type LabelLayout } from "@/components/labels/PrintPortal";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Field } from "@/components/ui/field";
 import { useProducts } from "@/lib/use-products";
-import { appBaseUrl, isLocalBaseUrl } from "@/lib/item-url";
+import { checkBarcode } from "@/lib/barcodes";
 import { renderLabelDataUrl } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 
@@ -33,6 +33,7 @@ function Labels() {
   const [rendering, setRendering] = useState(false);
 
   const active = useMemo(() => products.filter((p) => p.is_active), [products]);
+  const unprintable = useMemo(() => active.filter((p) => !checkBarcode(p.barcode).printable), [active]);
   const selected = useMemo(() => {
     if (mode === "all") return active;
     if (mode === "category") return active.filter((p) => p.category_id === categoryId);
@@ -45,13 +46,18 @@ function Labels() {
   useEffect(() => {
     let cancelled = false;
     setRendering(true);
-    Promise.all(limited.map((p) => renderLabelDataUrl(p).catch(() => "")))
-      .then((urls) => {
-        if (cancelled) return;
-        setImages(urls.filter(Boolean));
-        setRendering(false);
-      })
-      .catch(() => !cancelled && setRendering(false));
+    (document.fonts?.ready ?? Promise.resolve()).then(() => {
+      if (cancelled) return;
+      const urls = limited.map((p) => {
+        try {
+          return renderLabelDataUrl(p);
+        } catch {
+          return "";
+        }
+      });
+      setImages(urls.filter(Boolean));
+      setRendering(false);
+    });
     return () => {
       cancelled = true;
     };
@@ -69,16 +75,7 @@ function Labels() {
 
   return (
     <div className="flex flex-col gap-4 px-4 pb-6 pt-6">
-      <PageHeader title="Labels" subtitle="QR (opens the item) + barcode" backHref="/more" />
-
-      {isLocalBaseUrl() && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-400">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>
-            The QR codes point to <span className="font-mono">{appBaseUrl() || "localhost"}</span>, so printed labels won&apos;t open on other devices. Set <span className="font-mono">NEXT_PUBLIC_APP_URL</span> to your real web address first.
-          </p>
-        </div>
-      )}
+      <PageHeader title="Labels" subtitle="Name, price, SKU and a large barcode" backHref="/more" />
 
       <div className="grid grid-cols-3 gap-1 rounded-lg bg-secondary p-1" role="tablist" aria-label="Which items">
         {([["all", "All"], ["category", "By category"], ["pick", "Pick items"]] as const).map(([m, label]) => (
@@ -123,6 +120,11 @@ function Labels() {
         {rendering ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Printer className="mr-2 h-4 w-4" />}
         Print {images.length > 0 ? `${images.length} label${images.length > 1 ? "s" : ""}` : "labels"}
       </Button>
+      {unprintable.length > 0 && (
+        <p className="text-xs text-amber-400">
+          {unprintable.length} item{unprintable.length > 1 ? "s have" : " has"} no printable barcode and {unprintable.length > 1 ? "are" : "is"} skipped. Open {unprintable.length > 1 ? "them" : "it"} and tap Generate barcode.
+        </p>
+      )}
       {selected.length > MAX && <p className="text-xs text-amber-400">Only the first {MAX} labels are printed at a time.</p>}
       {mode === "category" && !categoryId && <p className="text-xs text-muted-foreground">Pick a category to preview its labels.</p>}
 

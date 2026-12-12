@@ -32,7 +32,6 @@ function SetupPrompt() {
         <p className="text-emerald-400"># .env.local</p>
         <p className="mt-1">NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co</p>
         <p>NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key</p>
-        <p>NEXT_PUBLIC_APP_URL=https://your-app.vercel.app</p>
       </div>
       <p className="text-xs text-muted-foreground">
         Run <code className="rounded bg-secondary px-1 py-0.5 font-mono">supabase/schema.sql</code> in your Supabase SQL editor, then restart the dev server.

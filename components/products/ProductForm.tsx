@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Field } from "@/components/ui/field";
-import { generateInternalEan13 } from "@/lib/barcodes";
+import { BarcodeView } from "@/components/items/BarcodeView";
+import { checkBarcode, generateInternalEan13 } from "@/lib/barcodes";
 import { createProduct, updateProduct } from "@/lib/db";
 import { useSession } from "@/lib/auth";
 import { LIMITS, validateProductForm, type ProductFormValues } from "@/lib/validation";
@@ -46,6 +47,7 @@ export function ProductForm({ product, categories, existing, prefillBarcode, onS
   const set = (k: keyof ProductFormValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
   const err = (f: string) => (error?.field === f ? error.message : null);
+  const barcodeWarning = checkBarcode(form.barcode).warning;
   const takenBarcodes = useMemo(() => existing.map((p) => p.barcode), [existing]);
 
   const generate = () => {
@@ -97,6 +99,12 @@ export function ProductForm({ product, categories, existing, prefillBarcode, onS
             <Wand2 className="h-4 w-4" /> Generate
           </Button>
         </div>
+        <BarcodeView value={form.barcode} testId="barcode-preview" className="mt-1" />
+        {barcodeWarning && (
+          <p role="status" className="text-xs text-amber-400">
+            {barcodeWarning}
+          </p>
+        )}
       </Field>
 
       <Field label="SKU (optional)" htmlFor="pf-sku" error={err("sku")}>

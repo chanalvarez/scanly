@@ -8,7 +8,7 @@ import { useSession } from "@/lib/auth";
 
 const LINKS = [
   { href: "/reports", label: "Reports", description: "Inventory value, margin, low stock, top movers", icon: BarChart3 },
-  { href: "/labels", label: "Labels", description: "Print QR + barcode labels for your items", icon: Printer },
+  { href: "/labels", label: "Labels", description: "Print barcode labels for your items", icon: Printer },
   { href: "/categories", label: "Categories", description: "Organise products into groups", icon: Tags },
   { href: "/movements", label: "Movements", description: "Full audit log of every stock change", icon: History },
   { href: "/team", label: "Team", description: "Members, roles and the store code", icon: Users },

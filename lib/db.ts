@@ -69,21 +69,6 @@ export function fetchCategories(): Promise<Result<Category[]>> {
   });
 }
 
-/** `data` is null when the item doesn't exist in the caller's store (RLS hides other stores). */
-export function fetchProduct(id: string, isAdmin: boolean): Promise<Result<Product | null>> {
-  return guard(async () => {
-    const { data, error } = await supabase.from("products").select(PRODUCT_COLUMNS).eq("product_id", id).maybeSingle();
-    if (error) return fail(error);
-    if (!data) return { ok: true, data: null };
-    const product = data as unknown as Product;
-    if (isAdmin) {
-      const costs = await fetchCosts();
-      if (costs.ok) product.cost_price = costs.data.get(product.product_id) ?? null;
-    }
-    return { ok: true, data: product };
-  });
-}
-
 export function fetchProductByBarcode(barcode: string): Promise<Result<Product | null>> {
   return guard(async () => {
     const { data, error } = await supabase.from("products").select(PRODUCT_COLUMNS).eq("barcode", barcode).maybeSingle();
@@ -304,5 +289,15 @@ export function fetchTopMovers(days = 30): Promise<Result<{ product_id: string; 
     const { data, error } = await supabase.rpc("report_top_movers", { p_days: days });
     if (error) return fail(error);
     return { ok: true, data: (data ?? []) as { product_id: string; product_name: string; units_out: number }[] };
+  });
+}
+
+/** Admin: set just the barcode (used by "Generate barcode" on an item that has none). */
+export function setProductBarcode(id: string, barcode: string): Promise<Result<Product>> {
+  return guard(async () => {
+    const { data, error } = await supabase.from("products").update({ barcode }).eq("product_id", id).select(PRODUCT_COLUMNS);
+    if (error) return fail(error);
+    if (!data?.length) return { ok: false, error: "You don't have permission to change this item.", network: false };
+    return { ok: true, data: data[0] as unknown as Product };
   });
 }

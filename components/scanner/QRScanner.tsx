@@ -5,21 +5,18 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { isSupabaseConfigured } from "@/lib/supabase";
-import { applyQueue, findCachedByBarcode, getCachedProduct, upsertCached } from "@/lib/offline-cache";
-import { fetchProduct, fetchProductByBarcode } from "@/lib/db";
-import { parseItemUrl } from "@/lib/item-url";
+import { findCachedByBarcode, upsertCached } from "@/lib/offline-cache";
+import { fetchProductByBarcode } from "@/lib/db";
 import { useSession } from "@/lib/auth";
 import { useSettings } from "@/lib/use-settings";
 import { ScanSuccessAnimation } from "@/components/scanner/ScanSuccessAnimation";
-import { ProductCardOverlay } from "@/components/scanner/ProductCardOverlay";
 import { Button } from "@/components/ui/button";
-import { Loader2, CameraOff, PackagePlus } from "lucide-react";
-import type { Product } from "@/types/inventory";
+import { Loader2, CameraOff, PackagePlus, SearchX } from "lucide-react";
 
 const SCANNER_ID = "html5qr-scanner";
 const DEBOUNCE_MS = 2000;
 const SCAN_FPS = 20;
-const MAX_BARCODE_LENGTH = 512; // label QR codes hold a full URL
+const MAX_BARCODE_LENGTH = 128;
 
 // All major retail barcode formats + QR as fallback
 const SUPPORTED_FORMATS = [
@@ -34,7 +31,7 @@ const SUPPORTED_FORMATS = [
   Html5QrcodeSupportedFormats.QR_CODE,      // QR as fallback
 ];
 
-// Scanning region: wide enough for a retail barcode, tall enough for a label's square QR code.
+// Scanning region: wide enough for a retail barcode with some room to spare.
 // Never larger than the camera view, otherwise html5-qrcode throws on small phones.
 const FRAME_W = 300;
 const FRAME_H = 260;
@@ -60,9 +57,8 @@ function describeCameraError(err: unknown): string {
 }
 
 type ScanResult =
-  | { kind: "navigate"; productId: string }
-  | { kind: "card"; product: Product; fromCache?: boolean }
-  | { kind: "unknown-barcode"; code: string }
+  | { kind: "found"; productId: string }
+  | { kind: "unknown"; code: string }
   | { kind: "message"; message: string };
 
 export function QRScanner() {
@@ -77,81 +73,49 @@ export function QRScanner() {
   const lastScannedRef = useRef<string | null>(null);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const successTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lookupBusyRef = useRef(false);
-  const cardOpenRef = useRef(false);
+  /** True while a redirect is under way or the "not found" sheet is open: all scans are ignored. */
+  const lockedRef = useRef(false);
   const mountedRef = useRef(true);
 
   const [attempt, setAttempt] = useState(0);
   const [isStarted, setIsStarted] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
-  const [scannedItem, setScannedItemState] = useState<Product | null>(null);
-  const [unknownCode, setUnknownCodeState] = useState<string | null>(null);
+  const [unknownCode, setUnknownCode] = useState<string | null>(null);
 
-  // Scans are ignored while any card is open
-  const setScannedItem = useCallback((next: Product | null | ((prev: Product | null) => Product | null)) => {
-    setScannedItemState((prev) => {
-      const value = typeof next === "function" ? next(prev) : next;
-      cardOpenRef.current = value !== null || cardOpenRef.current;
-      return value;
-    });
-  }, []);
-  const setUnknownCode = useCallback((code: string | null) => {
-    setUnknownCodeState(code);
-  }, []);
-  const closeCards = useCallback(() => {
-    cardOpenRef.current = false;
-    setScannedItemState(null);
-    setUnknownCodeState(null);
+  const closeSheet = useCallback(() => {
+    lockedRef.current = false;
+    setUnknownCode(null);
     lastScannedRef.current = null;
   }, []);
 
-  /** Decide what a decoded text means. Online first; the IndexedDB copy is the offline fallback. */
+  /** Find the scanned barcode in the user's store (online first, the offline copy as fallback). */
   const resolveScan = useCallback(async (code: string): Promise<ScanResult> => {
     const offline = offlineModeRef.current || !navigator.onLine || !isSupabaseConfigured;
-    const itemId = parseItemUrl(code);
-
-    if (itemId) {
-      // A Scanly label QR: open that item (if it is in this user's store)
-      if (!offline) {
-        const res = await fetchProduct(itemId, isAdminRef.current);
-        if (res.ok) {
-          if (!res.data) return { kind: "message", message: "That item isn't in your store." };
-          void upsertCached(res.data);
-          return { kind: "navigate", productId: itemId };
-        }
-        if (!res.network) return { kind: "message", message: res.error };
-      }
-      // Offline: the item page may not be cached by the browser, so show the cached card instead
-      const cached = await getCachedProduct(itemId);
-      if (cached) return { kind: "card", product: cached, fromCache: true };
-      return { kind: "message", message: "That item isn't in your offline copy. Go online or refresh the offline cache in Settings." };
-    }
-
-    // A normal retail barcode (EAN/UPC/Code 128…)
     if (!offline) {
       const res = await fetchProductByBarcode(code);
       if (res.ok) {
-        if (!res.data) return { kind: "unknown-barcode", code };
-        const [product] = await applyQueue([res.data]);
+        if (!res.data) return { kind: "unknown", code };
         void upsertCached(res.data);
-        return { kind: "card", product };
+        return { kind: "found", productId: res.data.product_id };
       }
       if (!res.network) return { kind: "message", message: res.error };
     }
     const cached = await findCachedByBarcode(code);
-    if (cached) return { kind: "card", product: cached, fromCache: true };
+    if (cached) return { kind: "found", productId: cached.product_id };
     return offline && isSupabaseConfigured
       ? { kind: "message", message: `"${code.slice(0, 40)}" isn't in the offline copy. Go online or refresh the offline cache in Settings.` }
-      : { kind: "unknown-barcode", code };
+      : { kind: "unknown", code };
   }, []);
 
   const handleBarcode = useCallback(
     async (decodedText: string) => {
       const code = decodedText.trim();
       if (!code || code.length > MAX_BARCODE_LENGTH) return;
-      // Ignore scans while a card is open or another lookup is still running
-      if (cardOpenRef.current || lookupBusyRef.current) return;
+      // Ignore repeat reads, scans during a redirect, and scans while a lookup is still running
+      if (lockedRef.current || lookupBusyRef.current) return;
       if (lastScannedRef.current === code) return;
 
       lastScannedRef.current = code;
@@ -169,34 +133,25 @@ export function QRScanner() {
           toast.error(result.message);
           return;
         }
-        if (result.kind === "unknown-barcode") {
-          if (isAdminRef.current) {
-            cardOpenRef.current = true;
-            setUnknownCode(code);
-          } else {
-            toast.error(`No product found for barcode "${code.slice(0, 40)}". Ask an admin to add it.`);
-          }
+        if (result.kind === "unknown") {
+          lockedRef.current = true;
+          setUnknownCode(code);
           return;
         }
 
+        // Found: lock further scans, play the success animation, then open the item page
+        lockedRef.current = true;
         setShowSuccess(true);
         if (successTimer.current) clearTimeout(successTimer.current);
         successTimer.current = setTimeout(() => setShowSuccess(false), 1200);
-
-        if (result.kind === "navigate") {
-          cardOpenRef.current = true; // stop further scans while we leave
-          setTimeout(() => router.push(`/items/${result.productId}`), 700);
-          return;
-        }
-        if (result.fromCache) toast.info("Showing offline copy", { description: "Changes will sync when you're back online." });
-        setScannedItem(result.product);
+        navTimer.current = setTimeout(() => router.push(`/items/${result.productId}`), 600);
       } catch {
         if (mountedRef.current) toast.error("Something went wrong while looking up that code.");
       } finally {
         lookupBusyRef.current = false;
       }
     },
-    [resolveScan, router, setScannedItem, setUnknownCode]
+    [resolveScan, router]
   );
 
   // The camera callback must not change identity, so route it through a ref
@@ -209,6 +164,7 @@ export function QRScanner() {
       mountedRef.current = false;
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
       if (successTimer.current) clearTimeout(successTimer.current);
+      if (navTimer.current) clearTimeout(navTimer.current);
     };
   }, []);
 
@@ -310,8 +266,8 @@ export function QRScanner() {
           </div>
         )}
 
-        {/* Scan frame (barcode or label QR) */}
-        {isStarted && !scannedItem && !unknownCode && (
+        {/* Scan frame */}
+        {isStarted && !unknownCode && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="relative h-[260px] w-[300px] max-h-[70%] max-w-[90%]">
               {/* Corner markers — wide rectangle for barcodes */}
@@ -335,35 +291,34 @@ export function QRScanner() {
         )}
 
         <ScanSuccessAnimation show={showSuccess} />
-        <ProductCardOverlay
-          product={scannedItem}
-          onClose={closeCards}
-          onChanged={(p) => setScannedItemState(p)}
-        />
-
         {unknownCode && (
-          <div className="absolute inset-x-0 bottom-0 z-30 px-4 pb-6">
+          <div className="absolute inset-x-0 bottom-0 z-30 px-4 pb-6" role="alert">
             <div className="rounded-xl border border-border bg-card p-5 text-center shadow-lg">
-              <PackagePlus className="mx-auto h-8 w-8 text-primary" />
-              <p className="mt-2 font-semibold">Not in your inventory</p>
+              {isAdmin ? <PackagePlus className="mx-auto h-8 w-8 text-primary" /> : <SearchX className="mx-auto h-8 w-8 text-muted-foreground" />}
+              <p className="mt-2 font-semibold">Item not found</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {isAdmin ? "No item in your store has this barcode." : "No item in your store has this barcode. Ask an admin to add it."}
+              </p>
               <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{unknownCode.slice(0, 80)}</p>
               <div className="mt-4 flex gap-2">
-                <Button variant="outline" className="flex-1" onClick={closeCards}>
+                <Button variant="outline" className="flex-1" onClick={closeSheet}>
                   Scan again
                 </Button>
-                <Button className="flex-1" onClick={() => router.push(`/?add=${encodeURIComponent(unknownCode)}`)}>
-                  Add product with this barcode
-                </Button>
+                {isAdmin && (
+                  <Button className="flex-1" onClick={() => router.push(`/?add=${encodeURIComponent(unknownCode)}`)}>
+                    Add product with this barcode
+                  </Button>
+                )}
               </div>
             </div>
           </div>
         )}
       </div>
 
-      {isStarted && !scannedItem && !unknownCode && (
+      {isStarted && !unknownCode && (
         <div className="px-6 py-4 text-center">
           <p className="text-sm text-muted-foreground">
-            Align a barcode or label QR code within the frame
+            Align the barcode within the frame
           </p>
         </div>
       )}

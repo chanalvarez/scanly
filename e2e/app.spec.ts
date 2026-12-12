@@ -113,6 +113,8 @@ test("staff joins with the store code and gets a restricted UI", async () => {
   await expect(page.getByRole("heading", { name: "Wireless Mouse" })).toBeVisible();
   expect(bodies.length).toBeGreaterThan(0);
   expect(bodies.join("\n")).not.toContain("cost_price");
+  await expect(page.getByTestId("item-barcode").locator("svg")).toBeVisible();
+  await expect(page.getByTestId("item-barcode").locator("svg")).toHaveText("PROD-WM-001");
   await expect(page.getByText("Cost", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Edit details/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Adjust stock/ })).toHaveCount(0);
@@ -148,6 +150,17 @@ test("admin adds a product with a generated barcode, edits it and adjusts stock"
   await dialog.getByRole("button", { name: "Generate" }).click();
   const barcode = await dialog.getByLabel("Barcode").inputValue();
   expect(barcode).toMatch(/^2\d{12}$/);
+  // live barcode preview + warnings
+  const preview = dialog.getByTestId("barcode-preview");
+  await expect(preview.locator("svg")).toHaveAttribute("aria-label", `Scannable code ${barcode}`);
+  await dialog.getByLabel("Barcode").fill("2000000001006"); // 13 digits, wrong check digit
+  await expect(dialog.getByText(/EAN-13 check digit is wrong/)).toBeVisible();
+  await expect(preview.locator("svg")).toHaveAttribute("aria-label", "Scannable code 2000000001006");
+  await dialog.getByLabel("Barcode").fill("caf\u00e9");
+  await expect(dialog.getByText(/can't be printed as a barcode/)).toBeVisible();
+  await expect(preview.locator("svg")).toHaveCount(0);
+  await dialog.getByLabel("Barcode").fill(barcode);
+  await expect(dialog.getByText(/check digit is wrong|can't be printed/)).toHaveCount(0);
   await dialog.getByLabel("Price (₱)").fill("35.50");
   await dialog.getByLabel("Cost (₱, optional)").fill("20");
   await dialog.getByLabel("Reorder level").fill("4");
@@ -175,7 +188,12 @@ test("admin adds a product with a generated barcode, edits it and adjusts stock"
   await expect(page.getByText("₱20.00")).toBeVisible(); // cost visible to admin
 
   // edit
+  await expect(page.getByTestId("item-barcode").locator("svg")).toHaveAttribute("aria-label", `Scannable code ${barcode}`);
   await page.getByRole("button", { name: "Edit details" }).click();
+  await expect(page.getByTestId("barcode-preview").locator("svg")).toHaveAttribute("aria-label", `Scannable code ${barcode}`);
+  await page.getByLabel("Barcode").fill("EDIT-LIVE-1");
+  await expect(page.getByTestId("barcode-preview").locator("svg")).toHaveAttribute("aria-label", "Scannable code EDIT-LIVE-1");
+  await page.getByLabel("Barcode").fill(barcode);
   await page.getByLabel("Product name").fill("Test Soda 500ml Zero");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByRole("heading", { name: "Test Soda 500ml Zero" })).toBeVisible();
@@ -229,15 +247,16 @@ test("admin manages categories and reports load", async () => {
   await expect(page.getByText("Wireless Mouse").first()).toBeVisible({ timeout: 10_000 });
 });
 
-test("label page renders labels and warns about localhost", async () => {
+test("labels are barcode-only: page, print output and PNG", async () => {
   const { page } = admin;
   await page.goto("/labels");
-  await expect(page.getByText(/printed labels won't open on other devices/)).toBeVisible();
   const grid = page.getByTestId("label-grid");
   await expect(grid.locator("img").first()).toBeVisible({ timeout: 15_000 });
   expect(await grid.locator("img").count()).toBeGreaterThan(5);
-  // the label image has real pixels (QR + barcode), not a blank canvas
-  const dark = await grid.locator("img").first().evaluate(async (img: HTMLImageElement) => {
+  // no QR / localhost warning any more
+  await expect(page.getByText(/NEXT_PUBLIC_APP_URL|won't open on other devices/)).toHaveCount(0);
+  // the label image has real pixels (barcode), not a blank canvas
+  const dark = await grid.locator("img").first().evaluate((img: HTMLImageElement) => {
     const c = document.createElement("canvas");
     c.width = img.naturalWidth;
     c.height = img.naturalHeight;
@@ -246,19 +265,50 @@ test("label page renders labels and warns about localhost", async () => {
     const data = ctx.getImageData(0, 0, c.width, c.height).data;
     let n = 0;
     for (let i = 0; i < data.length; i += 4) if (data[i] < 80) n++;
-    return n / (c.width * c.height);
+    return { ratio: n / (c.width * c.height), w: c.width, h: c.height };
   });
-  expect(dark).toBeGreaterThan(0.08);
+  expect(dark.ratio).toBeGreaterThan(0.05);
+  expect([dark.w, dark.h]).toEqual([1200, 720]);
   await page.getByRole("tab", { name: "Pick items" }).click();
   await page.getByLabel("Wireless Mouse").check();
   await page.getByRole("tab", { name: "By category" }).click();
   await page.getByLabel("Category").selectOption({ label: "Power" });
   await expect(page.getByRole("button", { name: /Print 2 labels/ })).toBeVisible({ timeout: 15_000 });
-  // item page label preview
+
+  // item page: label preview
   await page.goto(itemUrl);
   await expect(page.getByRole("img", { name: "Label for Wireless Mouse" })).toBeVisible({ timeout: 15_000 });
+
+  // printing shows only the label: one visible element under <body>, holding one image, on one page
+  await page.emulateMedia({ media: "print" });
+  const printed = await page.evaluate(() => {
+    const visible = Array.from(document.body.children).filter((el) => getComputedStyle(el).display !== "none");
+    return { ids: visible.map((el) => el.id), imgs: visible.flatMap((el) => Array.from(el.querySelectorAll("img"))).length, text: visible.map((el) => el.textContent?.trim() ?? "").join("") };
+  });
+  expect(printed.ids).toEqual(["print-root"]);
+  expect(printed.imgs).toBe(1);
+  expect(printed.text).not.toContain("Stock");
+  const pdf = await page.pdf({ preferCSSPageSize: true });
+  expect((pdf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length).toBe(1);
+  await page.emulateMedia({ media: "screen" });
+
+  // PNG download: right size and sharp bars (no grey anti-aliased edges across a row of bars)
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PNG" }).click()]);
   expect(download.suggestedFilename()).toMatch(/^label-WM-001\.png$/);
+  const file = await download.path();
+  const sharp = (await import("sharp")).default;
+  const { data, info } = await sharp(file!).greyscale().raw().toBuffer({ resolveWithObject: true });
+  expect([info.width, info.height]).toEqual([1200, 720]);
+  const y = 480; // inside the bars, above the printed number
+  let darkPx = 0;
+  let greyPx = 0;
+  for (let x = 0; x < info.width; x++) {
+    const v = data[y * info.width + x];
+    if (v < 40) darkPx++;
+    else if (v < 215) greyPx++;
+  }
+  expect(darkPx).toBeGreaterThan(150);
+  expect(greyPx).toBeLessThan(10);
 });
 
 test("a signed-out deep link returns to the item after sign-in", async ({ browser }) => {

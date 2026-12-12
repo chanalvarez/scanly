@@ -50,3 +50,30 @@ export function generateInternalEan13(taken: Iterable<string> = []): string {
   }
   throw new Error("Couldn't generate a unique barcode. Try again.");
 }
+
+export interface BarcodeCheck {
+  /** False when the value can't be drawn as a barcode at all. */
+  printable: boolean;
+  format: LinearFormat;
+  /** Short message for the admin form, or null when the value is fine. */
+  warning: string | null;
+}
+
+/** Can this value be drawn as EAN-13, UPC-A, EAN-8 or Code 128, and is anything suspicious about it? */
+export function checkBarcode(raw: string): BarcodeCheck {
+  const value = raw.trim();
+  if (!value) return { printable: false, format: "CODE128", warning: null };
+  if (!/^[\x20-\x7e]+$/.test(value)) {
+    return {
+      printable: false,
+      format: "CODE128",
+      warning: "This value has characters that can't be printed as a barcode. Use letters, numbers and common symbols only.",
+    };
+  }
+  const format = linearFormat(value);
+  if (format === "CODE128" && /^\d{13}$/.test(value))
+    return { printable: true, format, warning: "13 digits, but the EAN-13 check digit is wrong. It will print as Code 128, which may not match the manufacturer's barcode." };
+  if (format === "CODE128" && /^\d{12}$/.test(value))
+    return { printable: true, format, warning: "12 digits, but the UPC check digit is wrong. It will print as Code 128, which may not match the manufacturer's barcode." };
+  return { printable: true, format, warning: null };
+}

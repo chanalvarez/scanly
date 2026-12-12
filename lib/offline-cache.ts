@@ -1,5 +1,5 @@
 import { pendingDeltas } from "@/lib/offline-queue";
-import { idbGet, idbGetAll, idbGetMeta, idbPut, idbReplaceAll, idbSetMeta } from "@/lib/idb";
+import { idbGetAll, idbGetMeta, idbPut, idbReplaceAll, idbSetMeta } from "@/lib/idb";
 import type { Category, Product } from "@/types/inventory";
 
 const LAST_SYNCED = "last-synced";
@@ -26,11 +26,6 @@ export async function lastSynced(): Promise<string | null> {
 
 export async function upsertCached(product: Product): Promise<void> {
   await idbPut("products", product);
-}
-
-export async function getCachedProduct(id: string): Promise<Product | null> {
-  const [hit] = await applyQueue(((p) => (p ? [p] : []))(await idbGet("products", id)));
-  return hit ?? null;
 }
 
 export async function findCachedByBarcode(code: string): Promise<Product | null> {

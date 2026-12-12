@@ -60,7 +60,7 @@ every difference that Supabase/Postgres forced, plus the extras the app needs.
 
 | Paper (MySQL) | Supabase (Postgres) | Why |
 |---|---|---|
-| `INT AUTO_INCREMENT` keys | `uuid` keys (`gen_random_uuid()`) | Supabase Auth identifies users by uuid; uuids also make label QR links unguessable. `movement_id` stays a sequential integer (`bigint identity`). |
+| `INT AUTO_INCREMENT` keys | `uuid` keys (`gen_random_uuid()`) | Supabase Auth identifies users by uuid; `movement_id` stays a sequential integer (`bigint identity`). |
 | `users.password_hash` | *(no column)* | Supabase Auth stores passwords hashed with bcrypt in `auth.users`. The app never sees or stores a password. |
 | (no `sku`) | `products.sku` optional | The existing app already used SKUs. |
 | `ENUM(...)` | Postgres enums `user_role`, `movement_type` | Same idea, different syntax. |

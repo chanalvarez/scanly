@@ -15,12 +15,10 @@ import type { MovementType, Product } from "@/types/inventory";
 interface StockPanelProps {
   product: Product;
   onChanged: (updated: Product, type: MovementType) => void;
-  /** Hide remarks and the adjustment section (used inside the scanner card). */
-  compact?: boolean;
 }
 
 /** Stock in / Stock out (everyone) and Adjust stock (admins). Every change is an audited movement. */
-export function StockPanel({ product, onChanged, compact = false }: StockPanelProps) {
+export function StockPanel({ product, onChanged }: StockPanelProps) {
   const { user, store, isAdmin } = useSession();
   const { settings } = useSettings();
   const [qty, setQty] = useState("1");
@@ -52,7 +50,7 @@ export function StockPanel({ product, onChanged, compact = false }: StockPanelPr
   };
 
   const stockChange = async (type: "stock_in" | "stock_out") => {
-    const check = validateMovement({ type, quantity: qty, remarks: compact ? "" : remarks, current: product.quantity_on_hand });
+    const check = validateMovement({ type, quantity: qty, remarks, current: product.quantity_on_hand });
     if (!check.ok) return setError({ field: check.field, message: check.error });
     setError(null);
     if (await run(type, check.values.quantity, check.values.remarks)) {
@@ -101,11 +99,9 @@ export function StockPanel({ product, onChanged, compact = false }: StockPanelPr
         </div>
       </Field>
 
-      {!compact && (
-        <Field label="Remarks (optional)" htmlFor="stock-remarks" error={error?.field === "remarks" ? error.message : null}>
+      <Field label="Remarks (optional)" htmlFor="stock-remarks" error={error?.field === "remarks" ? error.message : null}>
           <Input id="stock-remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} maxLength={LIMITS.remarks} placeholder="e.g. delivery from supplier" disabled={disabled} />
-        </Field>
-      )}
+      </Field>
 
       <div className="grid grid-cols-2 gap-3">
         <Button variant="outline" size="lg" onClick={() => stockChange("stock_out")} disabled={disabled || product.quantity_on_hand === 0}>
@@ -116,7 +112,7 @@ export function StockPanel({ product, onChanged, compact = false }: StockPanelPr
         </Button>
       </div>
 
-      {isAdmin && !compact && product.is_active && (
+      {isAdmin && product.is_active && (
         <div className="border-t border-border pt-3">
           {!adjustOpen ? (
             <Button variant="ghost" className="w-full" onClick={() => { setAdjustOpen(true); setNewCount(String(product.quantity_on_hand)); }}>

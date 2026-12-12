@@ -7,6 +7,7 @@ import { Loader2, PackageX, Pencil, Power, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { LabelPreview } from "@/components/labels/LabelPreview";
+import { BarcodeView } from "@/components/items/BarcodeView";
 import { StockPanel } from "@/components/items/StockPanel";
 import { MovementList } from "@/components/items/MovementList";
 import { ProductForm } from "@/components/products/ProductForm";
@@ -106,6 +107,8 @@ export default function ItemPage() {
         </div>
       )}
 
+      <BarcodeView value={product.barcode} testId="item-barcode" />
+
       <Card>
         <CardContent className="flex flex-col gap-4 p-5">
           <div className="flex items-start justify-between gap-3">
@@ -144,8 +147,15 @@ export default function ItemPage() {
           <CardTitle className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Label</CardTitle>
         </CardHeader>
         <CardContent>
-          <LabelPreview product={product} />
-          <p className="mt-3 text-xs text-muted-foreground">Scan the QR code with Scanly or the phone camera to open this item.</p>
+          <LabelPreview
+            product={product}
+            takenBarcodes={products.map((p) => p.barcode)}
+            onBarcodeSaved={(p) => {
+              upsertLocal({ ...product, barcode: p.barcode });
+              void upsertCached({ ...product, barcode: p.barcode });
+              void refresh();
+            }}
+          />
         </CardContent>
       </Card>
 

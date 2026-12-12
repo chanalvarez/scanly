@@ -1,11 +1,11 @@
 # Scanly
 
-Mobile-first, multi-store inventory PWA with barcode and QR scanning, roles, an audit log and printable labels.
+Mobile-first, multi-store inventory PWA with barcode scanning, roles, an audit log and printable labels.
 Built with Next.js 14 (App Router), Supabase (Auth + Postgres), Tailwind and `html5-qrcode`.
 
 * **Stores and roles.** Create a store (you become its **admin**) or join one with its store code (you become **staff**).
 * **Audited stock.** Every change is an immutable movement (stock in / out / adjustment). Stock can't go below zero.
-* **Labels.** Every item has a printable label: a QR code that opens the item, plus its barcode.
+* **Labels.** Every item has a printable barcode-only label (name, price, SKU and a large barcode with its number). Scanning that barcode opens the item.
 * **Works offline.** The store's items are cached on the device; stock changes made offline are queued and synced later.
 
 ## Setup
@@ -23,11 +23,10 @@ Built with Next.js 14 (App Router), Supabase (Auth + Postgres), Tailwind and `ht
    | --- | --- |
    | `NEXT_PUBLIC_SUPABASE_URL` | Project URL (Settings → API) |
    | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | The `anon` public key. Never put the service-role key in this app. |
-   | `NEXT_PUBLIC_APP_URL` | Your public address, e.g. `https://scanly.vercel.app` (no trailing slash). QR codes on labels link to `<this>/items/<id>`. |
 
 5. `npm run dev` and open http://localhost:3000, then **Register → Create a store**.
 
-The camera only works on `localhost` or over HTTPS. Set the same three variables in Vercel → Settings → Environment Variables and redeploy.
+The camera only works on `localhost` or over HTTPS. Set the same two variables in Vercel → Settings → Environment Variables and redeploy.
 
 ## Roles
 
@@ -44,15 +43,16 @@ Hiding buttons is only cosmetic. The rules are enforced by the database (row lev
 
 **Team page (admin):** shows the **store code** (`SCN-XXXX`). Share it so staff can choose *Join a store* when registering. You can copy, regenerate it, change roles and deactivate members (they're signed out and locked out immediately).
 
-## Labels and QR scanning
+## Labels and barcode scanning
 
-* Open an item → **Label** preview with **Print** (50 × 30 mm) and **Download PNG**.
-* **Manage → Labels** prints many at once (all items, one category, or hand-picked) on an A4 sheet (3 × 7) or single small labels.
-* Each label has the item name, price, SKU, a **QR code** (`<NEXT_PUBLIC_APP_URL>/items/<id>`) and a **barcode** of the item's barcode value (EAN-13 / UPC-A / EAN-8 when valid, otherwise Code 128).
-* **Scanning the QR** with Scanly's scanner opens the item (admins can edit it, staff can change stock). With the phone's normal camera it opens the link in the browser; if you're signed out you go to the login page and come back to the item afterwards.
-* **Scanning a normal retail barcode** finds the item by barcode and shows a card with quick Stock in / Stock out and **Open item**. If it isn't in the store, admins get **Add product with this barcode**; staff get a "not found" message.
-* No manufacturer barcode? In the add form tap **Generate**: it creates a unique internal EAN-13 (GS1 internal-use prefix 200-299).
-* If `NEXT_PUBLIC_APP_URL` is empty or `localhost`, the labels page warns you: printed QR codes would only work on your own computer.
+Labels are **barcode-only**: there is no QR code.
+
+* Open an item: the barcode is shown near the top of the page (staff and admin), and the **Label** card has **Print** (50 × 30 mm) and **Download PNG**.
+* **Manage → Labels** prints many at once (all items, one category, or hand-picked) on an A4 sheet (3 × 7) or as single small labels.
+* A label shows the item name, price, SKU, then a large centred barcode with its number underneath. The barcode is the item's own barcode value: EAN-13 / UPC-A / EAN-8 when the check digit is valid, otherwise Code 128. The PNG is 1200 × 720 px (about 600 dpi at 50 × 30 mm) with whole-pixel bar widths, so bars stay sharp.
+* An item with no barcode value shows a message and (for admins) a **Generate barcode** button instead of an empty label.
+* **Scanning** an item's barcode with Scanly's scanner finds it in the signed-in user's store and opens its page directly, for admin and staff. On that page admins can edit the product and everyone can adjust stock. If nothing matches, admins are offered **Add product with this barcode** and staff see "Item not found".
+* In the add/edit form, tap **Generate** for a unique internal EAN-13 (GS1 internal-use prefix 200-299). A live barcode preview sits under the field and warns about values that can't be printed or have a bad EAN/UPC check digit.
 
 ## Migrating from v1
 
@@ -95,6 +95,5 @@ Admins can tap **Load sample items** (Settings, or the empty inventory) to add 1
 * **"The database isn't set up for this version yet"**: run `supabase/schema.sql` (new) or `supabase/migrate_v1_to_v2.sql` (existing) in the SQL editor.
 * **Sign-up says "Couldn't create the account"**: check the store code / store name; make sure the SQL was run (the sign-up trigger lives in it).
 * **Can't sign in after registering**: "Confirm email" is on in Supabase; open the link in your inbox, or turn it off for demos.
-* **Label QR opens `localhost`**: set `NEXT_PUBLIC_APP_URL` (also in Vercel) and reprint the labels.
 * **Camera error**: allow camera permission for the site and use HTTPS/localhost.
 * **Build fails fetching the Inter font**: the build needs internet access to Google Fonts.

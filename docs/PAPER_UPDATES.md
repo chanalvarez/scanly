@@ -14,5 +14,5 @@ Update these so the paper matches the app:
 10. **Store codes**: each store has a join code `SCN-XXXX` (no `0/O/1/I`). Registering with it creates a *staff* account; creating a store creates the *admin*. Admins can regenerate the code. The role never comes from what the browser sends.
 11. **Two new stored rules** worth mentioning: deactivated users lose all access immediately, and the last active admin of a store cannot be demoted or deactivated.
 12. **Offline design**: IndexedDB cache + service worker; stock changes are queued as *deltas* (not absolute counts) and replayed through the same function with an idempotency key.
-13. **Labels**: every product has a printable label (QR to `/items/<product_id>` + EAN-13/UPC/Code 128 barcode). Internal barcodes are generated in the GS1 internal-use range 200–299.
+13. **Labels**: every product has a printable label (barcode-only: name, price, SKU and a large EAN-13/UPC/Code 128 barcode with its number). Internal barcodes are generated in the GS1 internal-use range 200–299.
 14. **Legacy data**: the old single `inventory` table is kept as `inventory_legacy` (locked) and imported with `migrate_legacy_inventory()`.

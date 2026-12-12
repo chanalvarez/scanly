@@ -1,7 +1,6 @@
-// Builds a fake-camera video (.y4m) that shows one barcode or QR code, for Chrome's
-// --use-file-for-fake-video-capture. Pure Node: sharp + qrcode, no ffmpeg needed.
+// Builds a fake-camera video (.y4m) that shows one barcode, for Chrome's
+// --use-file-for-fake-video-capture. Pure Node: sharp, no ffmpeg needed.
 import fs from "node:fs";
-import QRCode from "qrcode";
 import sharp from "sharp";
 
 const L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"];
@@ -28,16 +27,15 @@ function ean13Svg(code: string, module = 4, height = 170): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${height + 40}"><rect width="100%" height="100%" fill="#fff"/>${rects}</svg>`;
 }
 
-async function pngFor(kind: "qr" | "ean13", value: string): Promise<Buffer> {
-  if (kind === "qr") return QRCode.toBuffer(value, { errorCorrectionLevel: "M", margin: 4, width: 200 });
+function pngFor(value: string): Promise<Buffer> {
   return sharp(Buffer.from(ean13Svg(value))).png().toBuffer();
 }
 
-/** Writes a 1280x960 y4m (5 identical frames; Chrome loops it) with the code centered on white. */
-export async function writeY4m(file: string, kind: "qr" | "ean13", value: string) {
+/** Writes a 1280x960 y4m (5 identical frames; Chrome loops it) with the EAN-13 centered on white. */
+export async function writeY4m(file: string, value: string) {
   const W = 1280;
   const H = 960;
-  const code = await pngFor(kind, value);
+  const code = await pngFor(value);
   const gray = await sharp({ create: { width: W, height: H, channels: 3, background: "#fff" } })
     .composite([{ input: code, gravity: "center" }])
     .grayscale()
